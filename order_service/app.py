@@ -362,7 +362,64 @@ def show_all_orders():
 
     return jsonify(all_orders), 200
 
+@app.route("/admin/orders/<int:order_id>/status", methods=['PATCH'])
+@jwt_required(optional=False)
+def update_order_status(order_id):
 
+    auth_error = check_token_with_auth()
+    if auth_error is not None:
+        return auth_error
+
+    claim = get_jwt()
+    role = claim.get("role")
+
+    if role != "admin":
+        return jsonify({"error": "Only admin can access"}), 403
+
+    order = db.session.scalar(db.select(Order).where(Order.id == order_id))
+
+    if not order:
+        return jsonify({"error": "Order not found."}), 404
+
+    data = request.get_json()
+    allowed_status = ["pending", "awaiting_payment", "paid", "processing", "shipped", "delivered", "cancelled", "refunded"]
+
+    if not isinstance(data , dict):
+        return jsonify({"error": "JSON body must be an object."}), 400
+
+    if "order_status" not in data:
+        return jsonify({"error": "Order status is required."}), 400
+
+    order_status = data.get("order_status")
+
+    if not isinstance(order_status, str) or not order_status.strip():
+        return jsonify({"error": "Order status must be a string and cannot be empty."}), 400
+
+    order_status = order_status.strip()
+
+    if order_status not in allowed_status:
+        return jsonify({"error": "Your status is not allowed."}), 400
+
+    allowed_transitions = {
+        "pending": ["awaiting_payment", "cancelled"],
+        "awaiting_payment": ["paid", "cancelled"],
+        "paid": ["processing", "refunded"],
+        "processing": ["shipped", "refunded"],
+        "shipped": ["delivered"],
+        "delivered": ["refunded"],
+        "cancelled": [],
+        "refunded": [],
+    }
+
+    allowed_next_statuses = allowed_transitions.get(order.order_status , [])
+
+    if order_status not in allowed_next_statuses:
+        return jsonify({"error": "This order status change is not allowed."}), 409
+    
+    order.order_status = order_status
+    db.session.commit()
+
+    return jsonify({"success": "You have successfully updated order status."}), 200
 
 
 if __name__ == "__main__":
