@@ -1,7 +1,7 @@
 from flask import Flask, request, jsonify
 from flask_migrate import Migrate
 from models import db, Order, OrderItems
-from flask_jwt_extended import get_jwt_identity, jwt_required, JWTManager
+from flask_jwt_extended import get_jwt_identity, jwt_required, JWTManager, get_jwt
 from dotenv import load_dotenv
 import os
 import requests
@@ -329,6 +329,42 @@ def cancel_order(order_id):
     return jsonify({
         "success": "Order has been cancelled successfully."
     }), 200
+
+@app.route("/admin/orders", methods=['GET'])
+@jwt_required(optional=False)
+def show_all_orders():
+
+    user_id = get_jwt_identity()
+    if user_id is not None:
+        auth_error = check_token_with_auth()
+        if auth_error is not None:
+            return auth_error
+
+        user_id = int(user_id)
+
+    claim = get_jwt()
+    role = claim.get("role")
+
+    if role != "admin":
+        return jsonify({"error": "Only admin can access."}) , 403
+
+    orders = db.session.scalars(db.select(Order).order_by(Order.order_date.desc())).all()
+
+    all_orders = []
+
+    for order in orders:
+        all_orders.append({
+            "id": order.id,
+            "user_id": order.user_id,
+            "order_number": order.order_number,
+            "price": str(order.price),
+            "order_address": order.order_address,
+            "order_status": order.order_status,
+            "order_date": order.order_date.isoformat()
+        })
+
+    return jsonify(all_orders), 200
+
 
 if __name__ == "__main__":
     app.run(debug=True, port=5003, host="0.0.0.0")
