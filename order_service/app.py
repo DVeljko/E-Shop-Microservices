@@ -334,13 +334,10 @@ def cancel_order(order_id):
 @jwt_required(optional=False)
 def show_all_orders():
 
-    user_id = get_jwt_identity()
-    if user_id is not None:
-        auth_error = check_token_with_auth()
-        if auth_error is not None:
-            return auth_error
 
-        user_id = int(user_id)
+    auth_error = check_token_with_auth()
+    if auth_error is not None:
+        return auth_error
 
     claim = get_jwt()
     role = claim.get("role")
@@ -364,6 +361,8 @@ def show_all_orders():
         })
 
     return jsonify(all_orders), 200
+
+
 
 
 if __name__ == "__main__":
