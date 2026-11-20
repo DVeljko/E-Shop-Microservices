@@ -229,6 +229,39 @@ def create_order():
     }), 201
 
 
+@app.route("/orders", methods=['GET'])
+@jwt_required(optional=False)
+def show_order_history():
 
+    user_id = get_jwt_identity()
+
+    if user_id is not None:
+        auth_error = check_token_with_auth()
+        if auth_error is not None:
+            return auth_error
+
+        user_id = int(user_id)
+
+    order_data = db.session.scalars(db.select(Order).where(Order.user_id == user_id).order_by(Order.order_date.desc(), Order.id.desc())).all()
+
+    order_history = []
+
+    for order in order_data:
+
+        order_history.append({
+            "order_number": order.order_number,
+            "price": str(order.price),
+            "order_address": order.order_address,
+            "order_status": order.order_status,
+            "order_date": order.order_date.isoformat()
+        })
+
+    return jsonify(order_history), 200
+
+    
+
+
+
+    
 if __name__ == "__main__":
     app.run(debug=True, port=5003, host="0.0.0.0")
