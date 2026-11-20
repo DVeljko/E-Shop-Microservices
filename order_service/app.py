@@ -298,6 +298,37 @@ def show_single_order(order_id):
         "items": items
     }), 200
 
-    
+@app.route("/orders/<int:order_id>/cancel", methods=['POST'])
+@jwt_required(optional=False)
+def cancel_order(order_id):
+
+    user_id = get_jwt_identity()
+    if user_id is not None:
+        auth_error = check_token_with_auth()
+        if auth_error is not None:
+            return auth_error
+
+        user_id = int(user_id)
+
+    order = db.session.scalar(db.select(Order).where(Order.id == order_id, Order.user_id == user_id))
+
+    if not order:
+        return jsonify({"error": "Order not found."}), 404
+
+    if order.order_status != "pending":
+        db.session.rollback()
+        return jsonify({"error": "Could not cancel order."}), 500
+
+    try:
+        order.order_status = "cancelled"
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({"error": "Could not cancel order."}), 500
+
+    return jsonify({
+        "success": "Order has been cancelled successfully."
+    }), 200
+
 if __name__ == "__main__":
     app.run(debug=True, port=5003, host="0.0.0.0")
