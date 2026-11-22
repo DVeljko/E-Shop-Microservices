@@ -422,5 +422,50 @@ def update_order_status(order_id):
     return jsonify({"success": "You have successfully updated order status."}), 200
 
 
+@app.route("/admin/orders/<string:order_number>", methods=['GET'])
+@jwt_required(optional=False)
+def get_order_by_order_number(order_number):
+
+
+    auth_error = check_token_with_auth()
+    if auth_error is not None:
+        return auth_error
+
+    claim = get_jwt()
+    role = claim.get("role")
+
+    if role != "admin":
+        return jsonify({"error": "Only Admin can access."}), 403
+
+    order_exists = db.session.scalar(db.select(Order).where(Order.order_number == order_number))
+
+    if not order_exists:
+        return jsonify({"error": "Order not found."}), 404
+
+    order_items = db.session.scalars(db.select(OrderItems).where(OrderItems.order_id == order_exists.id))
+
+    items_list = []
+
+    for item in order_items:
+
+        items_list.append({
+            "sku": item.sku,
+            "quantity": item.quantity,
+            "unit_price": item.unit_price,
+        })
+
+    return jsonify({
+        "order": {
+            "id": order_exists.id,
+            "user_id": order_exists.user_id,
+            "order_number": order_exists.order_number,
+            "price": str(order_exists.price),
+            "order_address": order_exists.order_address,
+            "order_status": order_exists.order_status,
+            "order_date": order_exists.order_date.isoformat()
+        },
+        "order_items": items_list
+    }), 200
+
 if __name__ == "__main__":
     app.run(debug=True, port=5003, host="0.0.0.0")
