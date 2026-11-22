@@ -242,7 +242,16 @@ def show_order_history():
 
         user_id = int(user_id)
 
-    order_data = db.session.scalars(db.select(Order).where(Order.user_id == user_id).order_by(Order.order_date.desc(), Order.id.desc())).all()
+    order_number = request.args.get("order_number", "").strip()
+
+    query = db.select(Order).where(Order.user_id == user_id)
+
+    if order_number:
+        query = query.where(Order.order_number == order_number)
+
+    order_data = db.session.scalars(
+        query.order_by(Order.order_date.desc(), Order.id.desc())
+    ).all()
 
     order_history = []
 
