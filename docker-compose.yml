@@ -60,7 +60,19 @@ services:
 
     volumes:
       - ./shopping_cart_service/instance:/shopping_cart_service/instance
-  
+
+
+  order_service:
+    build: ./order_service
+
+    ports:
+      - "127.0.0.1:5003:5003"
+
+    env_file:
+      - ./order_service/.env
+
+    volumes:
+      - ./order_service/instance:/order_service/instance
 
 
     
