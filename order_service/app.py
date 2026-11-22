@@ -24,6 +24,8 @@ jwt = JWTManager(app)
 
 AUTH_SERVICE_URL = os.getenv("AUTH_SERVICE_URL")
 SHOPPING_CART_SERVICE_URL = os.getenv("SHOPPING_CART_SERVICE_URL")
+INVENTORY_SERVICE_URL = os.getenv("INVENTORY_SERVICE_URL")
+INVENTORY_SERVICE_KEY = os.getenv("INVENTORY_SERVICE_KEY")
 
 def check_token_with_auth():
     try:
@@ -48,6 +50,27 @@ def check_token_with_auth():
 
     return None
 
+def release_inventory_reservations(reservation_ids):
+    failed_ids = []
+
+    for reservation_id in reservation_ids:
+        try:
+            response = requests.post(
+                f"{INVENTORY_SERVICE_URL}/inventory/reservations/{reservation_id}/release",
+                headers={
+                    "X-Service-Key": INVENTORY_SERVICE_KEY
+                },
+                timeout=5,
+                allow_redirects=False
+            )
+        except requests.RequestException:
+            failed_ids.append(reservation_id)
+            continue
+
+        if response.status_code != 200:
+            failed_ids.append(reservation_id)
+
+    return failed_ids
 
 @app.route("/orders", methods=["POST"])
 @jwt_required(optional=True)
@@ -214,12 +237,97 @@ def create_order():
             )
 
             db.session.add(order_item)
-
-        db.session.commit()
+            db.session.flush()
 
     except SQLAlchemyError:
         db.session.rollback()
         return jsonify({"error": "Could not create order."}), 500
+
+    reservation_ids = []
+    error_message = None
+    error_status = None
+
+    for item in validated_items:
+        try:
+            inventory_response = requests.post(
+                f"{INVENTORY_SERVICE_URL}/inventory/reservations",
+                headers={
+                    "X-Service-Key": INVENTORY_SERVICE_KEY
+                },
+                json={
+                    "sku": item["sku"],
+                    "reserved_quantity": item["quantity"],
+                    "order_id": order.id
+                },
+                timeout=5,
+                allow_redirects=False
+            )
+
+        except requests.RequestException:
+            error_message = "Inventory service is unavailable."
+            error_status = 503
+            break
+
+        if inventory_response.status_code == 404:
+            error_message = "SKU not found."
+            error_status = 404
+            break
+
+        if inventory_response.status_code == 409:
+            error_message = "Not enough stock available."
+            error_status = 409
+            break
+
+        if inventory_response.status_code != 201:
+            error_message = "Inventory service is unavailable."
+            error_status = 503
+            break
+
+        try:
+            reservation_data = inventory_response.json()
+        except ValueError:
+            error_message = "Invalid inventory response."
+            error_status = 502
+            break
+
+        if not isinstance(reservation_data, dict):
+            error_message = "Invalid inventory response."
+            error_status = 502
+            break
+
+        reservation_id = reservation_data.get("reservation_id")
+
+        if (not isinstance(reservation_id, int) or isinstance(reservation_id, bool) or reservation_id <= 0):
+            error_message = "Invalid reservation ID."
+            error_status = 502
+            break
+
+        reservation_ids.append(reservation_id)
+
+    # Ako su sve rezervacije uspele, potvrđujemo upis porudžbine.
+    if error_message is None:
+        try:
+            db.session.commit()
+        except SQLAlchemyError:
+            error_message = "Could not create order."
+            error_status = 500
+
+    # Ovde dolazimo ako rezervisanje ili upis porudžbine nije uspeo.
+    if error_message is not None:
+        db.session.rollback()
+
+        failed_ids = release_inventory_reservations(reservation_ids)
+
+        if failed_ids:
+            app.logger.error(
+                "Reservation release not confirmed: %s",
+                failed_ids
+            )
+            return jsonify({
+                "error": "Could not confirm release of all reservations."
+            }), 503
+
+        return jsonify({"error": error_message}), error_status
 
     return jsonify({
         "success": "Order has been created successfully.",
@@ -227,6 +335,7 @@ def create_order():
         "total_price": str(total_price),
         "discount_amount": str(discount_amount)
     }), 201
+
 
 
 @app.route("/orders", methods=['GET'])
