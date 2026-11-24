@@ -472,5 +472,31 @@ def low_stock_alert(sku):
         "low_stock": available < MINIMUM_QUANTITY
     }), 200
 
+@app.route("/inventory/orders/<int:order_id>/reservations", methods=['GET'])
+def get_reservations_by_order_id(order_id):
+
+    if not INVENTORY_SERVICE_KEY:
+        return jsonify({"error": "Service authentication is not configured."}), 503
+
+    provided_key = request.headers.get("X-Service-Key", "")
+
+    if not compare_digest(
+        provided_key.encode("utf-8"),
+        INVENTORY_SERVICE_KEY.encode("utf-8")
+    ):
+        return jsonify({"error": "Unauthorized service."}), 401
+
+    stock = db.session.scalars(db.select(StockReservation).where(StockReservation.order_id == order_id)).all()
+
+    reservations_ids = []
+
+    for reservation in stock:
+        reservations_ids.append(reservation.id)
+
+    return jsonify({"reservation_ids": reservations_ids}), 200
+
+    
+
+    
 if __name__ == "__main__":
     app.run(debug=True, port=5007, host="0.0.0.0")

@@ -8,6 +8,7 @@ import requests
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import update
 
 
 load_dotenv()
@@ -416,36 +417,123 @@ def show_single_order(order_id):
         "items": items
     }), 200
 
-@app.route("/orders/<int:order_id>/cancel", methods=['POST'])
-@jwt_required(optional=False)
+@app.route("/orders/<int:order_id>/cancel", methods=["POST"])
+@jwt_required()
 def cancel_order(order_id):
 
-    user_id = get_jwt_identity()
-    if user_id is not None:
-        auth_error = check_token_with_auth()
-        if auth_error is not None:
-            return auth_error
-
-        user_id = int(user_id)
-
-    order = db.session.scalar(db.select(Order).where(Order.id == order_id, Order.user_id == user_id))
-
-    if not order:
-        return jsonify({"error": "Order not found."}), 404
-
-    if order.order_status != "pending":
-        db.session.rollback()
-        return jsonify({"error": "Could not cancel order."}), 500
+    auth_error = check_token_with_auth()
+    if auth_error is not None:
+        return auth_error
 
     try:
-        order.order_status = "cancelled"
-        db.session.commit()
+        user_id = int(get_jwt_identity())
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid token identity."}), 401
+
+    # Prvo potvrđujemo otkazivanje u Order bazi.
+    try:
+        order = db.session.scalar(
+            db.select(Order).where(
+                Order.id == order_id,
+                Order.user_id == user_id
+            )
+        )
+
+        if order is None:
+            return jsonify({"error": "Order not found."}), 404
+
+        # Već otkazana porudžbina može ponovo pokušati
+        # oslobađanje rezervacija.
+        if order.order_status not in ("pending", "cancelled"):
+            return jsonify({
+                "error": "Order cannot be cancelled in its current status."
+            }), 409
+
+        if order.order_status == "pending":
+            result = db.session.execute(
+                update(Order)
+                .where(
+                    Order.id == order_id,
+                    Order.user_id == user_id,
+                    Order.order_status == "pending"
+                )
+                .values(order_status="cancelled")
+            )
+
+            if result.rowcount != 1:
+                db.session.rollback()
+                return jsonify({
+                    "error": "Order status changed. Please repeat the request."
+                }), 409
+
+            db.session.commit()
+
+        else:
+            # Završavamo transakciju čitanja pre HTTP poziva.
+            db.session.rollback()
+
     except SQLAlchemyError:
         db.session.rollback()
         return jsonify({"error": "Could not cancel order."}), 500
 
+    # Od ovog mesta porudžbina je već otkazana.
+    # Ako oslobađanje nije potvrđeno, zahtev može da se ponovi.
+    release_pending_response = {
+        "error": (
+            "Order is cancelled, but reservation release has not "
+            "been confirmed. Please repeat this request."
+        ),
+        "order_id": order_id,
+        "order_status": "cancelled",
+        "retry_required": True
+    }
+
+    try:
+        response = requests.get(
+            f"{INVENTORY_SERVICE_URL}/inventory/orders/{order_id}/reservations",
+            headers={
+                "X-Service-Key": INVENTORY_SERVICE_KEY
+            },
+            timeout=5,
+            allow_redirects=False
+        )
+    except requests.RequestException:
+        return jsonify(release_pending_response), 503
+
+    if response.status_code != 200:
+        return jsonify(release_pending_response), 503
+
+    try:
+        inventory_data = response.json()
+    except ValueError:
+        return jsonify(release_pending_response), 502
+
+    if not isinstance(inventory_data, dict):
+        return jsonify(release_pending_response), 502
+
+    reservation_ids = inventory_data.get("reservation_ids")
+
+    if not isinstance(reservation_ids, list):
+        return jsonify(release_pending_response), 502
+
+    for reservation_id in reservation_ids:
+        if (
+            not isinstance(reservation_id, int)
+            or isinstance(reservation_id, bool)
+            or reservation_id <= 0
+        ):
+            return jsonify(release_pending_response), 502
+
+    failed_ids = release_inventory_reservations(reservation_ids)
+
+    if failed_ids:
+        return jsonify(release_pending_response), 503
+
     return jsonify({
-        "success": "Order has been cancelled successfully."
+        "success": "Order has been cancelled successfully.",
+        "order_id": order_id,
+        "order_status": "cancelled",
+        "inventory_release": "confirmed"
     }), 200
 
 @app.route("/admin/orders", methods=['GET'])
