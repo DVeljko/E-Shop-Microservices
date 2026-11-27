@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy import update
+from datetime import datetime, timedelta
 
 
 load_dotenv()
@@ -551,7 +552,34 @@ def show_all_orders():
     if role != "admin":
         return jsonify({"error": "Only admin can access."}) , 403
 
-    orders = db.session.scalars(db.select(Order).order_by(Order.order_date.desc())).all()
+    query = db.select(Order)
+
+    status = request.args.get("status")
+    date_from = request.args.get("date_from")
+    date_to = request.args.get("date_to")
+
+    if status:
+        query = query.where(Order.order_status == status)
+
+    try:
+        if date_from:
+            date_from = datetime.strptime(date_from, "%Y-%m-%d")
+            query = query.where(Order.order_date >= date_from)
+
+        if date_to:
+            date_to = datetime.strptime(date_to, "%Y-%m-%d")
+            next_day = date_to + timedelta(days=1)
+
+            query = query.where(Order.order_date < next_day)
+
+
+    except (ValueError, OverflowError):
+        return jsonify({"error": "Invalid date. Use YYYY-MM-DD format and a supported date."}), 400
+
+    if date_from and date_to and date_from > date_to:
+        return jsonify({"error": "date_from must not be later than date_to."}), 400
+
+    orders = db.session.scalars(query.order_by(Order.order_date.desc())).all()
 
     all_orders = []
 
