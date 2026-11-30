@@ -309,6 +309,7 @@ def create_order():
     # Ako su sve rezervacije uspele, potvrđujemo upis porudžbine.
     if error_message is None:
         try:
+            order.order_status = "awaiting_payment"
             db.session.commit()
         except SQLAlchemyError:
             error_message = "Could not create order."
