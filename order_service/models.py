@@ -10,6 +10,7 @@ db = SQLAlchemy()
 class Order(db.Model):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int | None] = mapped_column(nullable=True)
+    guest_token: Mapped[str | None] = mapped_column(nullable=True, index=True)
     order_number: Mapped[str] = mapped_column(unique=True, nullable=False)
     price: Mapped[Decimal] = mapped_column(Numeric(10,2),nullable=False)
     order_address: Mapped[str] = mapped_column(nullable=False)

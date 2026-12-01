@@ -91,6 +91,16 @@ def create_order():
         except (TypeError, ValueError):
             return jsonify({"error": "Invalid token identity."}), 401
 
+    guest_token = None
+
+    if user_id is None:
+        guest_token = request.cookies.get("guest_token")
+
+        if not guest_token:
+            return jsonify({
+                "error": "Guest token is required."
+            }), 401
+
     # Podaci koje korisnik šalje Order servisu.
     order_data = request.get_json(silent=True)
 
@@ -222,6 +232,7 @@ def create_order():
         order = Order(
             user_id=user_id,
             order_number=order_number,
+            guest_token=guest_token,
             price=total_price,
             order_address=order_address,
             order_status="pending"
@@ -381,7 +392,7 @@ def show_order_history():
     return jsonify(order_history), 200
 
 @app.route("/orders/<int:order_id>", methods=['GET'])
-@jwt_required(optional=False)
+@jwt_required(optional=True)
 def show_single_order(order_id):
 
     user_id = get_jwt_identity()
@@ -392,7 +403,15 @@ def show_single_order(order_id):
 
         user_id = int(user_id)
 
-    order = db.session.scalar(db.select(Order).where(Order.id == order_id, Order.user_id == user_id))
+    if user_id is not None:
+        order = db.session.scalar(db.select(Order).where(Order.id == order_id, Order.user_id == user_id))
+    else:
+        guest_token = request.cookies.get("guest_token")
+
+        if not guest_token:
+            return jsonify({"error": "Guest token is required."}), 401
+        
+        order = db.session.scalar(db.select(Order).where(Order.id == order_id, Order.guest_token == guest_token, Order.user_id.is_(None)))
 
     if not order:
         return jsonify({"error": "Order not found."}), 404

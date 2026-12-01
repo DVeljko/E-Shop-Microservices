@@ -8,6 +8,9 @@ from dotenv import load_dotenv
 from decimal import Decimal, InvalidOperation
 from sqlalchemy.exc import SQLAlchemyError
 
+
+from mock_provider import process_card_payment
+
 load_dotenv()
 
 
@@ -151,7 +154,95 @@ def payment_request():
         "status": payment.status
     }), 201
 
+@app.route("/payments/<int:payment_id>/process", methods=["POST"])
+@jwt_required(optional=True)
+def payment_process(payment_id):
+
+    user_id = get_jwt_identity()
+    if user_id is not None:
+        auth_error = check_token_with_auth()
+        if auth_error is not None:
+            return auth_error
+
+        user_id = int(user_id)
+
+    payment_exists = db.session.scalar(db.select(Payment).where(Payment.id == payment_id))
+
+    if not payment_exists:
+        return jsonify({"error": "Payment not found."}), 404
+
+    try:
+        order_response = requests.get(
+            f"{ORDER_SERVICE_URL}/orders/{payment_exists.order_id}",
+            headers={
+                "Authorization": request.headers.get("Authorization", "")
+            },
+            cookies={
+                "guest_token": request.cookies.get("guest_token", "")
+            },
+            timeout=5,
+            allow_redirects=False
+        )
+
+    except requests.RequestException:
+        return jsonify({"error": "Service is unavailable."}), 503
+
+    if order_response.status_code >= 500:
+        return jsonify({
+            "error": "Order service encountered an error."
+        }), 502
+
+    try:
+        order_data = order_response.json()
+    except ValueError:
+        return jsonify({
+            "error": "Invalid order service response."
+        }), 502
+
+    if not isinstance(order_data, dict):
+        return jsonify({"error": "Invalid order data."}), 502
+
+    if order_response.status_code != 200:
+        return jsonify(order_data), order_response.status_code
 
 
+    order_status = order_data.get("order_status")
+    if order_status != "awaiting_payment":
+        return jsonify({"error": "Order cannot be paid in its current status."}), 409
+
+    if payment_exists.status != "pending":
+        return jsonify({"error": "Payment cannot be processed in its current status."}), 409
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data , dict):
+        return jsonify({"error": "JSON body must be an object."}), 400
+
+    card_token = data.get("card_token")
+    if not isinstance(card_token, str) or not card_token.strip():
+        return jsonify({"error": "Card token must be a non-empty string."}), 400
+
+    if not process_card_payment(card_token):
+        payment_exists.status = "failed"
+    else:
+        payment_exists.status = "succeeded"
+
+    try:
+        db.session.commit()
+
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({"error": "Could not process payment."}), 500
+
+    return jsonify({
+        "payment_id": payment_exists.id,
+        "order_id": payment_exists.order_id,
+        "amount": str(payment_exists.amount),
+        "status": payment_exists.status
+    }), 200
+
+    
+
+    
 if __name__ == "__main__":
     app.run(debug=True, port=5009, host="0.0.0.0")
