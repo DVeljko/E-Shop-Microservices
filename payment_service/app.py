@@ -241,6 +241,78 @@ def payment_process(payment_id):
         "status": payment_exists.status
     }), 200
 
+@app.route("/payments/<int:payment_id>", methods=['GET'])
+@jwt_required(optional=True)
+def show_payment_status(payment_id):
+
+    user_id = get_jwt_identity()
+    if user_id is not None:
+        auth_error = check_token_with_auth()
+        if auth_error is not None:
+            return auth_error
+
+        user_id = int(user_id)
+
+        payment_exists = db.session.scalar(db.select(Payment).where(Payment.id == payment_id,Payment.user_id == user_id))
+        if not payment_exists:
+            return jsonify({"error": "Payment not found."}), 404
+
+    else:
+        payment_exists = db.session.scalar(db.select(Payment).where(Payment.id == payment_id, Payment.user_id.is_(None)))
+
+        if not payment_exists:
+            return jsonify({"error": "Payment not found."}), 404
+        
+        guest_token = request.cookies.get("guest_token") 
+
+        if not guest_token:
+            return jsonify({"error": "Guest token is required."}), 401
+        
+        try:
+            response = requests.get(
+                f"{ORDER_SERVICE_URL}/orders/{payment_exists.order_id}",
+                cookies={
+                    "guest_token": guest_token,
+                },
+                timeout=5,
+                allow_redirects=False
+            )
+
+        except requests.RequestException:
+            return jsonify({"error": "Service is unavailable."}), 503
+
+        if response.status_code == 404:
+            return jsonify({"error": "Order not found."}), 404
+
+        if response.status_code == 401:
+            return jsonify({"error": "Guest token is required."}), 401
+
+        if response.status_code >= 500:
+            return jsonify({
+                "error": "Order service encountered an error."
+            }), 502
+
+        if response.status_code != 200:
+            return jsonify({
+                "error": "Unexpected order service response."
+            }), 502
+
+    return jsonify({
+        "payment_id": payment_exists.id,
+        "order_id": payment_exists.order_id,
+        "amount": str(payment_exists.amount),
+        "status": payment_exists.status,
+        "date": payment_exists.date.isoformat()
+    }), 200
+
+        
+
+    
+
+
+    
+
+    
     
 
     
