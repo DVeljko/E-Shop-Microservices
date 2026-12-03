@@ -423,6 +423,7 @@ def show_single_order(order_id):
     for item in order_items:
 
         items.append({
+            "order_item_id": item.id,
             "sku": item.sku,
             "quantity": item.quantity,
             "unit_price": str(item.unit_price)

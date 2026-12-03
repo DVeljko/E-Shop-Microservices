@@ -1,5 +1,5 @@
 from flask import Flask, request, jsonify
-from models import db , Payment
+from models import db , Payment, Refund, RefundItem
 from flask_migrate import Migrate
 from flask_jwt_extended import get_jwt_identity, jwt_required, JWTManager, get_jwt
 import requests
@@ -7,6 +7,7 @@ import os
 from dotenv import load_dotenv
 from decimal import Decimal, InvalidOperation
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import text, func
 
 
 from mock_provider import process_card_payment
@@ -47,6 +48,23 @@ def check_token_with_auth():
         return jsonify({"error": "Could not verify access token."}), 503
 
     return None
+
+def money_to_cents(value):
+
+    amount = Decimal(str(value))
+
+    if not amount.is_finite() or amount < 0:
+        raise ValueError("Invalid amount.")
+
+    if amount > Decimal("99999999.99"):
+        raise ValueError("Amount is too large.")
+
+    cents = amount * 100
+
+    if cents != cents.to_integral_value():
+        raise ValueError("Invalid decimal precision.")
+
+    return int(cents)
 
 
 @app.route("/payments", methods=['POST'])
@@ -306,14 +324,428 @@ def show_payment_status(payment_id):
     }), 200
 
         
+@app.route("/payments/<int:payment_id>/refund", methods=["POST"])
+@jwt_required(optional=True)
+def refund_payment(payment_id):
 
-    
+    # 1. Autentifikacija korisnika
 
+    user_id = get_jwt_identity()
 
-    
+    if user_id is not None:
+        auth_error = check_token_with_auth()
 
-    
-    
+        if auth_error is not None:
+            return auth_error
+
+        try:
+            user_id = int(user_id)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid token identity."}), 401
+
+    guest_token = request.cookies.get("guest_token", "")
+
+    if user_id is None and not guest_token:
+        return jsonify({"error": "Guest token is required."}), 401
+
+    # 2. Pronalaženje plaćanja
+
+    try:
+        payment_exists = db.session.scalar(
+            db.select(Payment).where(
+                Payment.id == payment_id,
+                Payment.user_id == user_id
+            )
+        )
+
+        if not payment_exists:
+            return jsonify({"error": "Payment not found."}), 404
+
+        order_id = payment_exists.order_id
+
+        db.session.rollback()
+
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({"error": "Could not retrieve payment."}), 500
+
+    # 3. Komunikacija sa Order Service-om
+
+    try:
+        response = requests.get(
+            f"{ORDER_SERVICE_URL}/orders/{order_id}",
+            headers={
+                "Authorization": request.headers.get("Authorization", "")
+            },
+            cookies={
+                "guest_token": guest_token
+            },
+            timeout=5,
+            allow_redirects=False
+        )
+
+    except requests.RequestException:
+        return jsonify({
+            "error": "Order service is unavailable."
+        }), 503
+
+    if response.status_code == 404:
+        return jsonify({"error": "Order not found."}), 404
+
+    if response.status_code in (401, 403, 422):
+        return jsonify({
+            "error": "Order access denied."
+        }), response.status_code
+
+    if response.status_code >= 500:
+        return jsonify({
+            "error": "Order service encountered an error."
+        }), 502
+
+    if response.status_code != 200:
+        return jsonify({
+            "error": "Unexpected order service response."
+        }), 502
+
+    # 4. Validacija odgovora Order Service-a
+
+    try:
+        order_data = response.json()
+    except ValueError:
+        return jsonify({
+            "error": "Invalid order service response."
+        }), 502
+
+    if not isinstance(order_data, dict):
+        return jsonify({"error": "Invalid order data."}), 502
+
+    if order_data.get("id") != order_id:
+        return jsonify({"error": "Invalid order ID."}), 502
+
+    order_items = order_data.get("items")
+
+    if not isinstance(order_items, list) or not order_items:
+        return jsonify({"error": "Invalid order items."}), 502
+
+    # 5. Validacija korisničkog zahteva
+
+    refund_data = request.get_json(silent=True)
+
+    if not isinstance(refund_data, dict):
+        return jsonify({
+            "error": "JSON body must be an object."
+        }), 400
+
+    items = refund_data.get("items")
+
+    if not isinstance(items, list) or not items:
+        return jsonify({
+            "error": "Items must be a non-empty list."
+        }), 400
+
+    reason = refund_data.get("reason")
+
+    if not isinstance(reason, str) or not reason.strip():
+        return jsonify({
+            "error": "Reason must be a non-empty string."
+        }), 400
+
+    reason = reason.strip()
+
+    requested_items = {}
+
+    for item in items:
+
+        if not isinstance(item, dict):
+            return jsonify({"error": "Each item must be an object."}), 400
+
+        order_item_id = item.get("order_item_id")
+        quantity = item.get("quantity")
+
+        if (not isinstance(order_item_id, int)or isinstance(order_item_id, bool)or order_item_id <= 0):
+            return jsonify({"error": "Order item ID must be a positive integer."}), 400
+
+        if (not isinstance(quantity, int)or isinstance(quantity, bool)or quantity <= 0):
+            return jsonify({"error": "Quantity must be a positive integer."}), 400
+
+        if order_item_id in requested_items:
+            return jsonify({"error": "Duplicate order item ID."}), 400
+
+        requested_items[order_item_id] = quantity
+
+    # 6. Priprema originalnih stavki narudžbine
+
+    original_items = {}
+    original_total = 0
+
+    try:
+        order_price = money_to_cents(order_data.get("price"))
+
+        for item in order_items:
+
+            if not isinstance(item, dict):
+                raise ValueError("Invalid order item.")
+
+            item_id = item.get("order_item_id")
+            quantity = item.get("quantity")
+
+            if type(item_id) is not int or item_id <= 0:
+                raise ValueError("Invalid order item ID.")
+
+            if type(quantity) is not int or quantity <= 0:
+                raise ValueError("Invalid order item quantity.")
+
+            if item_id in original_items:
+                raise ValueError("Duplicate order item.")
+
+            unit_price = money_to_cents(item.get("unit_price"))
+
+            if unit_price <= 0:
+                raise ValueError("Invalid unit price.")
+
+            subtotal = unit_price * quantity
+
+            original_items[item_id] = {
+                "quantity": quantity,
+                "subtotal": subtotal
+            }
+
+            original_total += subtotal
+
+    except (InvalidOperation, ValueError, TypeError):
+        return jsonify({"error": "Invalid order item data."}), 502
+
+    if original_total <= 0 or order_price > original_total:
+        return jsonify({"error": "Invalid order total."}), 502
+
+    # 7. Provera da li tražene stavke pripadaju narudžbini
+
+    for item_id, quantity in requested_items.items():
+
+        if item_id not in original_items:
+            return jsonify({
+                "error": "Order item not found.",
+                "order_item_id": item_id
+            }), 404
+
+        if quantity > original_items[item_id]["quantity"]:
+            return jsonify({
+                "error": "Requested quantity exceeds purchased quantity.",
+                "order_item_id": item_id
+            }), 409
+
+    # 8. Raspodela plaćenog iznosa po stavkama
+    # Uzimamo u obzir eventualni popust.
+
+    cumulative_subtotal = 0
+    allocated_amount = 0
+
+    for item_id in sorted(original_items):
+
+        original_item = original_items[item_id]
+
+        cumulative_subtotal += original_item["subtotal"]
+
+        cumulative_amount = (
+            2 * order_price * cumulative_subtotal + original_total
+        ) // (2 * original_total)
+
+        original_item["paid_amount"] = (
+            cumulative_amount - allocated_amount
+        )
+
+        allocated_amount = cumulative_amount
+
+    # 9. Početak transakcije i zaštita od istovremenih zahteva
+
+    try:
+        db.session.execute(text("BEGIN IMMEDIATE"))
+
+        payment_exists = db.session.scalar(
+            db.select(Payment).where(
+                Payment.id == payment_id,
+                Payment.user_id == user_id,
+                Payment.order_id == order_id
+            )
+        )
+
+        if not payment_exists:
+            db.session.rollback()
+            return jsonify({"error": "Payment not found."}), 404
+
+        if payment_exists.status != "succeeded":
+            db.session.rollback()
+            return jsonify({
+                "error": "Only successful payments can be refunded."
+            }), 409
+
+        payment_amount = money_to_cents(payment_exists.amount)
+
+        if payment_amount != order_price:
+            db.session.rollback()
+            return jsonify({
+                "error": "Payment amount does not match order price."
+            }), 409
+
+        # 10. Preuzimanje prethodnih refundacija
+
+        previous_items = db.session.execute(
+            db.select(
+                RefundItem.order_item_id,
+                RefundItem.quantity,
+                RefundItem.amount
+            )
+            .join(Refund, Refund.id == RefundItem.refund_id)
+            .where(
+                Refund.payment_id == payment_id,
+                Refund.status.in_(["pending", "succeeded"])
+            )
+        ).all()
+
+        refunded_items = {}
+
+        for item_id, quantity, amount in previous_items:
+
+            if item_id not in refunded_items:
+                refunded_items[item_id] = {
+                    "quantity": 0,
+                    "amount": 0
+                }
+
+            refunded_items[item_id]["quantity"] += quantity
+
+            refunded_items[item_id]["amount"] += (
+                money_to_cents(amount)
+            )
+
+        # 11. Provera preostalih količina i računanje refundacije
+
+        total_refund = 0
+        validated_items = []
+
+        for item_id, quantity in requested_items.items():
+
+            original_item = original_items[item_id]
+
+            purchased_quantity = original_item["quantity"]
+
+            previous = refunded_items.get(item_id,{"quantity": 0, "amount": 0})
+
+            remaining_quantity = (
+                purchased_quantity - previous["quantity"]
+            )
+
+            if quantity > remaining_quantity:
+                db.session.rollback()
+                return jsonify({
+                    "error": "Requested quantity exceeds refundable quantity.",
+                    "order_item_id": item_id,
+                    "remaining_quantity": remaining_quantity
+                }), 409
+
+            # Raspodela cene po komadima bez gubitka centi
+
+            unit_amount, extra_cents = divmod(original_item["paid_amount"],purchased_quantity)
+
+            used_extra_cents = (previous["amount"]- unit_amount * previous["quantity"])
+
+            if not 0 <= used_extra_cents <= min(extra_cents, previous["quantity"]) or (extra_cents - used_extra_cents > remaining_quantity):
+                db.session.rollback()
+                return jsonify({
+                    "error": "Existing refund data is inconsistent."
+                }), 500
+
+            remaining_extra_cents = extra_cents - used_extra_cents
+
+            item_refund = (unit_amount * quantity+ min(quantity, remaining_extra_cents))
+
+            total_refund += item_refund
+
+            validated_items.append({
+                "order_item_id": item_id,
+                "quantity": quantity,
+                "amount": item_refund
+            })
+
+        # 12. Provera ukupnog iznosa refundacije
+
+        previous_refund_amount = db.session.scalar(
+            db.select(
+                func.coalesce(func.sum(Refund.amount), 0)
+            ).where(
+                Refund.payment_id == payment_id,
+                Refund.status.in_(["pending", "succeeded"])
+            )
+        )
+
+        remaining_amount = (
+            payment_amount - money_to_cents(previous_refund_amount)
+        )
+
+        if total_refund <= 0:
+            db.session.rollback()
+            return jsonify({
+                "error": "Refund amount must be greater than zero."
+            }), 409
+
+        if total_refund > remaining_amount:
+            db.session.rollback()
+            return jsonify({
+                "error": "Refund exceeds the remaining refundable amount."
+            }), 409
+
+        # 13. Kreiranje Refund objekta
+
+        refund = Refund(
+            payment_id=payment_id,
+            amount=Decimal(total_refund).scaleb(-2),
+            reason=reason,
+            status="pending"
+        )
+
+        db.session.add(refund)
+        db.session.flush()
+
+        refund_id = refund.id
+
+        # 14. Kreiranje RefundItem objekata
+
+        for item in validated_items:
+
+            refund_item = RefundItem(
+                refund_id=refund_id,
+                order_item_id=item["order_item_id"],
+                quantity=item["quantity"],
+                amount=Decimal(item["amount"]).scaleb(-2)
+            )
+
+            db.session.add(refund_item)
+
+        db.session.commit()
+
+    except (SQLAlchemyError, InvalidOperation, ValueError):
+        db.session.rollback()
+        return jsonify({
+            "error": "Could not create refund request."
+        }), 500
+
+    # 15. Povratni odgovor
+
+    return jsonify({
+        "success": "Refund request has been created successfully.",
+        "refund_id": refund_id,
+        "payment_id": payment_id,
+        "amount": str(Decimal(total_refund).scaleb(-2)),
+        "status": "pending",
+        "items": [
+            {
+                "order_item_id": item["order_item_id"],
+                "quantity": item["quantity"],
+                "amount": str(Decimal(item["amount"]).scaleb(-2))
+            }
+            for item in validated_items
+        ]
+    }), 201
 
     
 if __name__ == "__main__":

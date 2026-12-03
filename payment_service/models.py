@@ -1,6 +1,6 @@
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy.orm import Mapped, mapped_column
-from sqlalchemy import Enum, Numeric
+from sqlalchemy import Enum, Numeric, ForeignKey,UniqueConstraint
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -22,3 +22,26 @@ class Payment(db.Model):
         create_constraint=True
     ), nullable=False)
 
+
+class Refund(db.Model):
+    id: Mapped[int] = mapped_column(primary_key=True)
+    payment_id: Mapped[int] = mapped_column(ForeignKey("payment.id"), nullable=False)
+    status: Mapped[str] = mapped_column(Enum(
+        "pending",
+        "failed",
+        "succeeded",
+        name="refund_status",
+        validate_strings=True,
+        create_constraint=True
+    ), nullable=False)
+
+
+class RefundItem(db.Model):
+
+    __table_args__ = (UniqueConstraint("refund_id", "order_item_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    refund_id: Mapped[int] = mapped_column(ForeignKey("refund.id"),nullable=False,index=True)
+    order_item_id: Mapped[int] = mapped_column(nullable=False,index=True)
+    quantity: Mapped[int] = mapped_column(nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(10, 2),nullable=False)
