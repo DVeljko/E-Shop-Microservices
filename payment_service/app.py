@@ -784,6 +784,62 @@ def get_payment_history():
         )
 
     return jsonify(payment_history), 200
+
+@app.route("/payments/<int:payment_id>/refunds")
+@jwt_required(optional=True)
+def get_refund_history(payment_id):
+
+    user_id = get_jwt_identity()
+
+    if user_id is not None:
+        auth_error = check_token_with_auth()
+        if auth_error is not None:
+            return auth_error
+
+        user_id = int(user_id)
+
+    guest_token = request.cookies.get("guest_token")
+
+    if user_id is None and not guest_token:
+        return jsonify({"error": "Guest token is required."}), 401
+
+    if user_id is not None:
+        payment_exists = db.session.scalar(db.select(Payment).where(Payment.id == payment_id, Payment.user_id == user_id))
+    else:
+        payment_exists = db.session.scalar(db.select(Payment).where(Payment.id == payment_id, Payment.guest_token_hash == hash_guest_token(guest_token), Payment.user_id.is_(None)))
+
+    if not payment_exists:
+        return jsonify({"error": "Payment not found."}), 404
+    
+    refund_exists = db.session.scalars(db.select(Refund).where(Refund.payment_id == payment_exists.id).order_by(Refund.id.desc())).all()
+
+    refund_history = []
+
+    for refund in refund_exists:
+
+        refund_items = db.session.scalars(
+            db.select(RefundItem).where(
+                RefundItem.refund_id == refund.id
+            )
+        ).all()
+
+        items = []
+
+        for item in refund_items:
+            items.append({
+                "order_item_id": item.order_item_id,
+                "quantity": item.quantity,
+                "amount": str(item.amount)
+            })
+
+        refund_history.append({
+            "refund_id": refund.id,
+            "payment_id": refund.payment_id,
+            "status": refund.status,
+            "items": items
+        })
+
+    return jsonify(refund_history), 200
     
 if __name__ == "__main__":
     app.run(debug=True, port=5009, host="0.0.0.0")
