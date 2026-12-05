@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 from decimal import Decimal, InvalidOperation
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy import text, func
+import hashlib
 
 
 from mock_provider import process_card_payment
@@ -48,6 +49,9 @@ def check_token_with_auth():
         return jsonify({"error": "Could not verify access token."}), 503
 
     return None
+
+def hash_guest_token(guest_token):
+    return hashlib.sha256(guest_token.encode("utf-8")).hexdigest()
 
 def money_to_cents(value):
 
@@ -96,13 +100,20 @@ def payment_request():
     if order_id <= 0:
         return jsonify({"error": "Order ID must be greater than zero."}), 400
 
+    guest_token = request.cookies.get("guest_token", "")
+
+    if user_id is None and not guest_token:
+        return jsonify({"error": "Guest token is required."}), 401
+
     try:
         order_response = requests.get(
             f"{ORDER_SERVICE_URL}/orders/{order_id}",
             headers={
                 "Authorization": request.headers.get("Authorization", "")
             },
-            timeout=5
+            cookies={"guest_token": guest_token},
+            timeout=5,
+            allow_redirects=False
         )
 
     except requests.RequestException:
@@ -153,6 +164,7 @@ def payment_request():
     payment = Payment(
         order_id=order_id,
         user_id=user_id,
+        guest_token_hash=(hash_guest_token(guest_token) if user_id is None else None),
         amount=amount,
         status="pending"
     )
@@ -184,8 +196,16 @@ def payment_process(payment_id):
 
         user_id = int(user_id)
 
-    payment_exists = db.session.scalar(db.select(Payment).where(Payment.id == payment_id))
+    guest_token = request.cookies.get("guest_token")
 
+    if user_id is None and not guest_token:
+        return jsonify({"error": "Guest token is required."}), 401
+
+    if user_id is not None:
+        payment_exists = db.session.scalar(db.select(Payment).where(Payment.id == payment_id, Payment.user_id == user_id))
+
+    else:
+        payment_exists = db.session.scalar(db.select(Payment).where(Payment.id == payment_id, Payment.guest_token_hash == hash_guest_token(guest_token), Payment.user_id.is_(None)))
     if not payment_exists:
         return jsonify({"error": "Payment not found."}), 404
 
@@ -271,49 +291,20 @@ def show_payment_status(payment_id):
 
         user_id = int(user_id)
 
-        payment_exists = db.session.scalar(db.select(Payment).where(Payment.id == payment_id,Payment.user_id == user_id))
-        if not payment_exists:
-            return jsonify({"error": "Payment not found."}), 404
+    guest_token = request.cookies.get("guest_token")
+
+    if user_id is None and not guest_token:
+        return jsonify({"error": "Guest token is required."}), 401
+
+    if user_id is not None:
+        payment_exists = db.session.scalar(db.select(Payment).where(Payment.id == payment_id, Payment.user_id == user_id))
 
     else:
-        payment_exists = db.session.scalar(db.select(Payment).where(Payment.id == payment_id, Payment.user_id.is_(None)))
+        payment_exists = db.session.scalar(db.select(Payment).where(Payment.id == payment_id, Payment.user_id.is_(None), Payment.guest_token_hash == hash_guest_token(guest_token)))
 
-        if not payment_exists:
-            return jsonify({"error": "Payment not found."}), 404
-        
-        guest_token = request.cookies.get("guest_token") 
+    if not payment_exists:
+        return jsonify({"error": "Payment not found."}), 404
 
-        if not guest_token:
-            return jsonify({"error": "Guest token is required."}), 401
-        
-        try:
-            response = requests.get(
-                f"{ORDER_SERVICE_URL}/orders/{payment_exists.order_id}",
-                cookies={
-                    "guest_token": guest_token,
-                },
-                timeout=5,
-                allow_redirects=False
-            )
-
-        except requests.RequestException:
-            return jsonify({"error": "Service is unavailable."}), 503
-
-        if response.status_code == 404:
-            return jsonify({"error": "Order not found."}), 404
-
-        if response.status_code == 401:
-            return jsonify({"error": "Guest token is required."}), 401
-
-        if response.status_code >= 500:
-            return jsonify({
-                "error": "Order service encountered an error."
-            }), 502
-
-        if response.status_code != 200:
-            return jsonify({
-                "error": "Unexpected order service response."
-            }), 502
 
     return jsonify({
         "payment_id": payment_exists.id,
@@ -348,13 +339,21 @@ def refund_payment(payment_id):
     if user_id is None and not guest_token:
         return jsonify({"error": "Guest token is required."}), 401
 
+    if user_id is not None:
+        owner_condition = Payment.user_id == user_id
+    else:
+        owner_condition = (
+            Payment.user_id.is_(None) &
+            (Payment.guest_token_hash == hash_guest_token(guest_token))
+        )
+
     # 2. Pronalaženje plaćanja
 
     try:
         payment_exists = db.session.scalar(
             db.select(Payment).where(
                 Payment.id == payment_id,
-                Payment.user_id == user_id
+                owner_condition
             )
         )
 
@@ -564,7 +563,7 @@ def refund_payment(payment_id):
         payment_exists = db.session.scalar(
             db.select(Payment).where(
                 Payment.id == payment_id,
-                Payment.user_id == user_id,
+                owner_condition,
                 Payment.order_id == order_id
             )
         )
@@ -747,6 +746,44 @@ def refund_payment(payment_id):
         ]
     }), 201
 
+@app.route("/payments", methods=['GET'])
+@jwt_required(optional=True)
+def get_payment_history():
+
+    user_id = get_jwt_identity()
+
+    if user_id is not None:
+        auth_error = check_token_with_auth()
+        if auth_error is not None:
+            return auth_error
+
+        user_id = int(user_id)
+
+    guest_token = request.cookies.get("guest_token")
+
+    if user_id is None and not guest_token:
+        return jsonify({"error": "Guest token is required."}), 401
+
+    if user_id is not None:
+        payment_exists = db.session.scalars(db.select(Payment).where(Payment.user_id == user_id).order_by(Payment.date.desc())).all()
+    else:
+        payment_exists = db.session.scalars(db.select(Payment).where(Payment.guest_token_hash == hash_guest_token(guest_token), Payment.user_id.is_(None)).order_by(Payment.date.desc())).all()
+
+    payment_history = []
+
+    for payment in payment_exists:
+        payment_history.append(
+            {   
+                "payment_id": payment.id,
+                "order_id": payment.order_id,
+                "amount": str(payment.amount),
+                "date": payment.date.isoformat(),
+                "status": payment.status
+
+            }
+        )
+
+    return jsonify(payment_history), 200
     
 if __name__ == "__main__":
     app.run(debug=True, port=5009, host="0.0.0.0")

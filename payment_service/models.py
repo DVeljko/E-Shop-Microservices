@@ -11,6 +11,7 @@ class Payment(db.Model):
     id: Mapped[int] = mapped_column(primary_key=True)
     order_id: Mapped[int] = mapped_column(nullable=False)
     user_id: Mapped[int | None] = mapped_column(nullable=True, index=True)
+    guest_token_hash: Mapped[str | None] = mapped_column(nullable=True, index=True)
     amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     date: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
     status: Mapped[str] = mapped_column(Enum(
