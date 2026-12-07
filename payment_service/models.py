@@ -1,12 +1,23 @@
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy.orm import Mapped, mapped_column
-from sqlalchemy import Enum, Numeric, ForeignKey,UniqueConstraint
+from sqlalchemy import Enum, Numeric, ForeignKey,UniqueConstraint, Index, text
 from datetime import datetime, timezone
 from decimal import Decimal
 
 db = SQLAlchemy()
 
 class Payment(db.Model):
+
+    __table_args__ = (
+        Index(
+            "uq_active_payment_per_order",
+            "order_id",
+            unique=True,
+            sqlite_where=text(
+                "status IN ('pending', 'succeeded')"
+            )
+        ),
+)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     order_id: Mapped[int] = mapped_column(nullable=False)

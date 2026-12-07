@@ -6,7 +6,7 @@ import requests
 import os
 from dotenv import load_dotenv
 from decimal import Decimal, InvalidOperation
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError, IntegrityError
 from sqlalchemy import text, func
 import hashlib
 
@@ -172,6 +172,12 @@ def payment_request():
     try:
         db.session.add(payment)
         db.session.commit()
+    except IntegrityError as e:
+        db.session.rollback()
+        if "UNIQUE constraint failed: payment.order_id" in str(e.orig):
+            return jsonify({"error": "A pending or successful payment already exists for this order."}), 409
+
+        return jsonify({"error": "Could not create payment."}), 500
     except SQLAlchemyError:
         db.session.rollback()
         return jsonify({"error": "Could not create payment."}), 500
@@ -259,16 +265,35 @@ def payment_process(payment_id):
     card_token = data.get("card_token")
     if not isinstance(card_token, str) or not card_token.strip():
         return jsonify({"error": "Card token must be a non-empty string."}), 400
-
-    if not process_card_payment(card_token):
-        payment_exists.status = "failed"
-    else:
-        payment_exists.status = "succeeded"
-
+    
     try:
+        db.session.rollback()
+        db.session.execute(text("BEGIN IMMEDIATE"))
+
+        if user_id is not None:
+            owner_condition = Payment.user_id == user_id
+        else:
+            owner_condition = ((Payment.guest_token_hash == hash_guest_token(guest_token)) & (Payment.user_id.is_(None)))
+
+        payment_exists = db.session.scalar(db.select(Payment).where(Payment.id == payment_id,owner_condition))
+
+        if not payment_exists:
+            db.session.rollback()
+            return jsonify({"error": "Payment not found."}), 404
+
+        if payment_exists.status != "pending":
+            db.session.rollback()
+            return jsonify({"error": "Payment cannot be processed in its current status."}), 409
+        
+        if not process_card_payment(card_token):
+            payment_exists.status = "failed"
+        else:
+            payment_exists.status = "succeeded"
+
         db.session.commit()
 
-    except SQLAlchemyError:
+
+    except (SQLAlchemyError, InvalidOperation, ValueError):
         db.session.rollback()
         return jsonify({"error": "Could not process payment."}), 500
 
