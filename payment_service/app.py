@@ -10,8 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError, IntegrityError
 from sqlalchemy import text, func
 import hashlib
 
-
-from mock_provider import process_card_payment
+from mock_provider import process_card_payment, process_refund
 
 load_dotenv()
 
@@ -865,6 +864,63 @@ def get_refund_history(payment_id):
         })
 
     return jsonify(refund_history), 200
-    
+
+@app.route("/refunds/<int:refund_id>/process", methods=['POST'])
+@jwt_required()
+def refund_process(refund_id):
+
+    user_id = get_jwt_identity()
+    if user_id is not None:
+        auth_error = check_token_with_auth()
+        if auth_error is not None:
+            return auth_error
+
+        user_id = int(user_id)
+
+    claim = get_jwt()
+    role = claim.get("role")
+
+    if role != "admin":
+        return jsonify({"error": "Only admin can access."}), 403
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return jsonify({"error": "JSON body must be an object."}), 400   
+     
+    refund_token = data.get("refund_token")
+
+    if not isinstance(refund_token, str) or not refund_token.strip():
+        return jsonify({"error": "Refund token must be a non-empty string."}), 400
+
+    try:
+        db.session.execute(text("BEGIN IMMEDIATE"))
+        refund_exists = db.session.scalar(db.select(Refund).where(Refund.id == refund_id))
+
+        if not refund_exists:
+            return jsonify({"error": "Refund not found."}), 404
+
+        if refund_exists.status != "pending":
+            return jsonify({"error": "Refund cannot be processed in its current status."}), 409
+
+
+        if process_refund(refund_token):
+            refund_exists.status = "succeeded"
+        else:
+            refund_exists.status =  "failed"
+
+        db.session.commit()
+
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({"error": "Could not create refund request."}), 500
+
+    return jsonify({
+        "refund_id": refund_exists.id,
+        "payment_id": refund_exists.payment_id,
+        "amount": str(refund_exists.amount),
+        "status": refund_exists.status
+    }), 200
+
 if __name__ == "__main__":
     app.run(debug=True, port=5009, host="0.0.0.0")
