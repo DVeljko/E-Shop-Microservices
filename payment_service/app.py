@@ -918,22 +918,42 @@ def refund_process(refund_id):
         refund_exists = db.session.scalar(db.select(Refund).where(Refund.id == refund_id))
 
         if not refund_exists:
+            db.session.rollback()
             return jsonify({"error": "Refund not found."}), 404
 
         if refund_exists.status != "pending":
+            db.session.rollback()
             return jsonify({"error": "Refund cannot be processed in its current status."}), 409
 
 
-        if process_refund(refund_token):
-            refund_exists.status = "succeeded"
-        else:
-            refund_exists.status =  "failed"
+        if refund_exists.provider_event_id is None:
+
+            if process_refund(refund_token):
+                refund_exists.provider_event_type = "refund.succeeded"
+            else:
+                refund_exists.provider_event_type = "refund.failed"
+
+            refund_exists.provider_event_id = str(uuid.uuid4())
+
+        event_id = refund_exists.provider_event_id
+        event = refund_exists.provider_event_type
 
         db.session.commit()
 
     except SQLAlchemyError:
         db.session.rollback()
         return jsonify({"error": "Could not create refund request."}), 500
+
+    webhook_response = send_webhook(event_id=event_id,event=event,object_id=refund_id)
+
+    if "error" in webhook_response:
+        return jsonify({"error": "Refund event could not be delivered."}), 502
+
+    try:
+        db.session.refresh(refund_exists)
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({"error": "Could not process refund."}), 500
 
     return jsonify({
         "refund_id": refund_exists.id,

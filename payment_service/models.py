@@ -40,6 +40,8 @@ class Payment(db.Model):
 class Refund(db.Model):
     id: Mapped[int] = mapped_column(primary_key=True)
     payment_id: Mapped[int] = mapped_column(ForeignKey("payment.id"), nullable=False)
+    provider_event_id: Mapped[str | None] = mapped_column(nullable=True)
+    provider_event_type: Mapped[str | None] = mapped_column(nullable=True)
     status: Mapped[str] = mapped_column(Enum(
         "pending",
         "failed",
