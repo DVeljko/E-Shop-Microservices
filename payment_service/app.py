@@ -1098,16 +1098,70 @@ def payment_webhook():
 @app.cli.command("retry-webhooks")
 def retry_webhooks():
 
-    payments = db.session.execute(
-        db.select(
-            Payment.id,
-            Payment.provider_event_id,
-            Payment.provider_event_type
-        ).where(
-            Payment.status == "pending",
-            Payment.provider_event_id.is_not(None)
+    try:
+        payments = db.session.execute(
+            db.select(
+                Payment.id,
+                Payment.provider_event_id,
+                Payment.provider_event_type
+            ).where(
+                Payment.status == "pending",
+                Payment.provider_event_id.is_not(None),
+                Payment.provider_event_type.is_not(None)
+            )
+        ).all()
+
+        refunds = db.session.execute(
+            db.select(
+                Refund.id,
+                Refund.provider_event_id,
+                Refund.provider_event_type
+            ).where(
+                Refund.status == "pending",
+                Refund.provider_event_id.is_not(None),
+                Refund.provider_event_type.is_not(None)
+            )
+        ).all()
+
+    except SQLAlchemyError:
+        db.session.rollback()
+        print("Could not retrieve pending webhook events.")
+        return
+
+    db.session.rollback()
+
+    if not payments and not refunds:
+        print("No pending webhook events found.")
+        return
+
+    for payment in payments:
+
+        webhook_response = send_webhook(
+            payment.provider_event_id,
+            payment.provider_event_type,
+            payment.id
         )
-    ).all()
+
+        if "error" in webhook_response:
+            print(f"Payment {payment.id}: Webhook delivery failed.")
+        else:
+            print(f"Payment {payment.id}: Webhook delivered successfully.")
+
+    for refund in refunds:
+
+        webhook_response = send_webhook(
+            refund.provider_event_id,
+            refund.provider_event_type,
+            refund.id
+        )
+
+        if "error" in webhook_response:
+            print(f"Refund {refund.id}: Webhook delivery failed.")
+        else:
+            print(f"Refund {refund.id}: Webhook delivered successfully.")
+
+
+
 
 if __name__ == "__main__":
     app.run(debug=True, port=5009, host="0.0.0.0")
