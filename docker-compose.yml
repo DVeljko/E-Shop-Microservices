@@ -74,5 +74,17 @@ services:
     volumes:
       - ./order_service/instance:/order_service/instance
 
+  payment_service:
+    build: ./payment_service
+
+    ports:
+      - "127.0.0.1:5009:5009"
+
+    env_file:
+      - ./payment_service/.env
+
+    volumes:
+      - ./payment_service/instance:/payment_service/instance
+
 
     

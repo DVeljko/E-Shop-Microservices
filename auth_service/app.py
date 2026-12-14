@@ -25,6 +25,7 @@ from flask_jwt_extended import decode_token
 from flask_jwt_extended.exceptions import JWTDecodeError
 from jwt.exceptions import InvalidTokenError
 from sqlalchemy.exc import SQLAlchemyError
+from datetime import timedelta
 
 load_dotenv()
 
@@ -38,6 +39,8 @@ app.config['JWT_SECRET_KEY'] =os.getenv("JWT_SECRET_KEY")
 
 NOTIFICATION_SERVICE_URL = os.getenv("NOTIFICATION_SERVICE_URL")
 AUTH_SERVICE_URL = os.getenv("AUTH_SERVICE_URL")
+
+app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(hours=1)
 
 serializer = URLSafeTimedSerializer(app.config["SECRET_KEY"])
 

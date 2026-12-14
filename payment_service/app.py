@@ -1,5 +1,5 @@
 from flask import Flask, request, jsonify
-from models import db , Payment, Refund, RefundItem
+from models import db , Payment, Refund, RefundItem, WebhookEvent
 from flask_migrate import Migrate
 from flask_jwt_extended import get_jwt_identity, jwt_required, JWTManager, get_jwt
 import requests
@@ -18,7 +18,8 @@ load_dotenv()
 app = Flask(__name__)
 
 AUTH_SERVICE_URL = os.getenv("AUTH_SERVICE_URL")
-ORDER_SERVICE_URL = os.getenv("ORDER_SERVICE")
+ORDER_SERVICE_URL = os.getenv("ORDER_SERVICE_URL")
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET")
 
 app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///payment.db'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
@@ -921,6 +922,138 @@ def refund_process(refund_id):
         "amount": str(refund_exists.amount),
         "status": refund_exists.status
     }), 200
+
+
+@app.route("/webhooks/payment", methods=["POST"])
+def payment_webhook():  
+
+    webhook_secret = request.headers.get("X-Webhook-Secret")
+
+    if not WEBHOOK_SECRET or webhook_secret != WEBHOOK_SECRET:
+        return jsonify({"error": "Invalid webhook secret."}), 401
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data , dict):
+        return jsonify({"error": "JSON body must be an object."}), 400
+
+    event_id = data.get("event_id")
+
+    if not isinstance(event_id, str) or not event_id.strip():
+        return jsonify({"error": "Event ID must be a non-empty string."}), 400
+
+    allowed_events = [
+        "payment.succeeded",
+        "payment.failed",
+        "refund.succeeded",
+        "refund.failed"
+    ]
+
+    event = data.get("event")
+
+    if event not in allowed_events:
+        return jsonify({"error": "Unsupported event type."}), 400
+
+    try:
+        db.session.execute(text("BEGIN IMMEDIATE"))
+
+        if event in ("payment.succeeded", "payment.failed"):
+
+            payment_id = data.get("payment_id")
+
+            if not isinstance(payment_id, int) or isinstance(payment_id, bool) or payment_id <= 0:
+                db.session.rollback()
+                return jsonify({"error": "Payment ID must be a positive integer."}), 400
+
+
+            payment_exists = db.session.scalar(db.select(Payment).where(Payment.id == payment_id))
+
+
+        elif event in ("refund.succeeded", "refund.failed"):
+
+            refund_id = data.get("refund_id")
+
+            if not isinstance(refund_id, int) or isinstance(refund_id, bool) or refund_id <= 0:
+                db.session.rollback()
+                return jsonify({"error": "Refund ID must be a positive integer."}), 400
+
+            refund_exists = db.session.scalar(db.select(Refund).where(Refund.id == refund_id))
+
+
+        webhook_event_exists = db.session.scalar(db.select(WebhookEvent).where(WebhookEvent.event_id == event_id))
+
+        if not webhook_event_exists:
+            webhook_event_exists = WebhookEvent(
+                event_id = event_id,
+                event_type = event,
+                payload = data,
+                status = "pending",
+                attempts = 0
+            )
+
+            db.session.add(webhook_event_exists)
+            
+
+        if webhook_event_exists.payload != data:
+            db.session.rollback()
+            return jsonify({"error": "Event ID already exists with a different payload."}), 409
+
+        if webhook_event_exists.status == "processed":
+            db.session.rollback()
+            return jsonify({"message": "Webhook event already processed."}), 200
+
+        webhook_event_exists.attempts += 1
+
+        event_type, new_status = event.split(".")
+
+        if event_type == "payment":
+
+            if not payment_exists:
+                webhook_event_exists.status = "failed"
+                db.session.commit()
+                return jsonify({"error": "Payment not found."}), 404
+
+            if payment_exists.status == new_status:
+                webhook_event_exists.status = "processed"
+                db.session.commit()
+                return jsonify({"message": "Payment already has this status."}), 200
+
+            if payment_exists.status != "pending":
+                webhook_event_exists.status = "failed"
+                db.session.commit()
+                return jsonify({"error": "Only pending payments can change status."}), 409
+            
+            payment_exists.status = new_status
+
+        elif event_type == "refund":
+
+            if not refund_exists:
+                webhook_event_exists.status = "failed"
+                db.session.commit()
+                return jsonify({"error": "Refund not found."}), 404
+
+            if refund_exists.status == new_status:
+                webhook_event_exists.status = "processed"
+                db.session.commit()
+                return jsonify({"error": "Refund already has this status."}), 200
+
+            if refund_exists.status != "pending":
+                webhook_event_exists.status = "failed"
+                db.session.commit()
+                return jsonify({"error": "Only pending refunds can change status."}), 409
+            
+            refund_exists.status = new_status
+
+        webhook_event_exists.status = "processed"
+        db.session.commit()
+
+        return jsonify({"message": "Webhook event processed successfully."}), 200
+
+
+    except SQLAlchemyError as e:
+        db.session.rollback()
+        print(e, flush=True)
+        return jsonify({"error": "An error occurred while processing the webhook event."}), 500
 
 if __name__ == "__main__":
     app.run(debug=True, port=5009, host="0.0.0.0")

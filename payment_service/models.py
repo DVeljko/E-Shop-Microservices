@@ -1,6 +1,6 @@
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy.orm import Mapped, mapped_column
-from sqlalchemy import Enum, Numeric, ForeignKey,UniqueConstraint, Index, text
+from sqlalchemy import Enum, Numeric, ForeignKey,UniqueConstraint, Index, text, JSON
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -57,3 +57,19 @@ class RefundItem(db.Model):
     order_item_id: Mapped[int] = mapped_column(nullable=False,index=True)
     quantity: Mapped[int] = mapped_column(nullable=False)
     amount: Mapped[Decimal] = mapped_column(Numeric(10, 2),nullable=False)
+
+class WebhookEvent(db.Model):
+    id: Mapped[int] = mapped_column(primary_key=True)
+    event_id: Mapped[str] = mapped_column(unique=True, nullable=False)
+    event_type: Mapped[str] = mapped_column(nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON,nullable=False)
+    status: Mapped[str] = mapped_column(Enum(
+        "pending",
+        "processed",
+        "failed",
+        name="webhook_status",
+        validate_strings=True,
+        create_constraint=True
+    ), nullable=False)
+    attempts: Mapped[int] = mapped_column(default=0)
+    date: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
