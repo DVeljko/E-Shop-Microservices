@@ -9,8 +9,9 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy.exc import SQLAlchemyError, IntegrityError
 from sqlalchemy import text, func
 import hashlib
+import uuid
 
-from mock_provider import process_card_payment, process_refund
+from mock_provider import process_card_payment, process_refund, send_webhook
 
 load_dotenv()
 
@@ -285,10 +286,17 @@ def payment_process(payment_id):
             db.session.rollback()
             return jsonify({"error": "Payment cannot be processed in its current status."}), 409
         
-        if not process_card_payment(card_token):
-            payment_exists.status = "failed"
-        else:
-            payment_exists.status = "succeeded"
+        if payment_exists.provider_event_id is None:
+
+            if process_card_payment(card_token):
+                payment_exists.provider_event_type = "payment.succeeded"
+            else:
+                payment_exists.provider_event_type = "payment.failed"
+
+            payment_exists.provider_event_id = str(uuid.uuid4())
+
+        event_id = payment_exists.provider_event_id
+        event = payment_exists.provider_event_type
 
         db.session.commit()
 
@@ -296,6 +304,17 @@ def payment_process(payment_id):
     except (SQLAlchemyError, InvalidOperation, ValueError):
         db.session.rollback()
         return jsonify({"error": "Could not process payment."}), 500
+
+    webhook_response = send_webhook(event_id, event, payment_id)
+
+    if "error" in webhook_response:
+        return jsonify({"error": "Payment event could not be delivered."}), 502
+
+    try:
+        db.session.refresh(payment_exists)
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({"error": "Could not retrieve payment status."}), 500
 
     return jsonify({
         "payment_id": payment_exists.id,

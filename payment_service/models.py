@@ -25,6 +25,8 @@ class Payment(db.Model):
     guest_token_hash: Mapped[str | None] = mapped_column(nullable=True, index=True)
     amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     date: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
+    provider_event_id: Mapped[str | None] = mapped_column(nullable=True)
+    provider_event_type: Mapped[str | None] = mapped_column(nullable=True)
     status: Mapped[str] = mapped_column(Enum(
         "pending",
         "failed",
