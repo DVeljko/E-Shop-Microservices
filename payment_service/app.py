@@ -1094,5 +1094,20 @@ def payment_webhook():
         print(e, flush=True)
         return jsonify({"error": "An error occurred while processing the webhook event."}), 500
 
+
+@app.cli.command("retry-webhooks")
+def retry_webhooks():
+
+    payments = db.session.execute(
+        db.select(
+            Payment.id,
+            Payment.provider_event_id,
+            Payment.provider_event_type
+        ).where(
+            Payment.status == "pending",
+            Payment.provider_event_id.is_not(None)
+        )
+    ).all()
+
 if __name__ == "__main__":
     app.run(debug=True, port=5009, host="0.0.0.0")
