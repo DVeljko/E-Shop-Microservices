@@ -1,6 +1,7 @@
 from dotenv import load_dotenv
 import os
 import requests
+import time
 
 load_dotenv()
 
@@ -32,29 +33,47 @@ def send_webhook(event_id, event, object_id):
     else:
         return {"error": "Unsupported event type."}
 
-    try:
-        response = requests.post(
-            f"{PAYMENT_SERVICE_URL}/webhooks/payment",
-            headers={
-                "X-Webhook-Secret": WEBHOOK_SECRET
-            },
-            json=payload,
-            timeout=5,
-            allow_redirects=False
-        )
+    max_attempts = 3
 
-    except requests.RequestException:
-        return {"error": "Service is unavailable."}
+    for attempt in range(1,max_attempts + 1):
 
-    if response.status_code != 200:
-        return {
-            "error": "Webhook event could not be processed.",
-            "status_code": response.status_code
-        } 
+        try:
+            response = requests.post(
+                f"{PAYMENT_SERVICE_URL}/webhooks/payment",
+                headers={
+                    "X-Webhook-Secret": WEBHOOK_SECRET
+                },
+                json=payload,
+                timeout=5,
+                allow_redirects=False
+            )
 
-    return {
-        "success": "Webhook event processed successfully.",
-        "status_code": response.status_code
-    }
+
+            if response.status_code == 200:
+                return {
+                    "success": "Webhook event processed successfully.",
+                    "status_code": response.status_code
+                }
+
+            if response.status_code in (500, 502, 503, 504):
+                if attempt < max_attempts:
+                    time.sleep(2 ** attempt)
+                    continue
+
+            return {
+                "error": "Webhook event could not be processed.",
+                "status_code": response.status_code
+            }
+
+        except requests.RequestException:
+
+            if attempt == max_attempts:
+                return {"error": "Service is unavailable."}
+
+            time.sleep(2 ** attempt)
+            continue
+
+
+
 
     
