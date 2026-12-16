@@ -12,6 +12,8 @@ services:
     volumes:
       - ./auth_service/instance:/auth_service/instance
 
+      
+
 
   inventory_service:
     build: ./inventory_service
@@ -26,6 +28,8 @@ services:
       - ./inventory_service/instance:/inventory_service/instance
 
 
+
+
   notification_service:
     build: ./notification_service
 
@@ -34,6 +38,8 @@ services:
 
     env_file:
       - ./notification_service/.env
+
+
 
 
   product_catalog_service:
@@ -47,6 +53,8 @@ services:
 
     volumes:
       - ./product_catalog_service/instance:/product_catalog_service/instance
+
+
 
   
   shopping_cart_service:
@@ -62,6 +70,8 @@ services:
       - ./shopping_cart_service/instance:/shopping_cart_service/instance
 
 
+
+
   order_service:
     build: ./order_service
 
@@ -73,6 +83,8 @@ services:
 
     volumes:
       - ./order_service/instance:/order_service/instance
+
+
 
   payment_service:
     build: ./payment_service
@@ -86,5 +98,18 @@ services:
     volumes:
       - ./payment_service/instance:/payment_service/instance
 
+
+
+  shipping_service:
+    build: ./shipping_service
+
+    ports:
+      - "127.0.0.1:5010:5010"
+
+    env_file:
+      - ./shipping_service/.env
+
+    volumes:
+      - ./shipping_service/instance:/shipping_service/instance
 
     

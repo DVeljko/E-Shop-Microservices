@@ -21,6 +21,7 @@ app = Flask(__name__)
 AUTH_SERVICE_URL = os.getenv("AUTH_SERVICE_URL")
 ORDER_SERVICE_URL = os.getenv("ORDER_SERVICE_URL")
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET")
+ORDER_SERVICE_KEY = os.getenv("ORDER_SERVICE_KEY")
 
 app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///payment.db'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
@@ -1052,17 +1053,15 @@ def payment_webhook():
                 db.session.commit()
                 return jsonify({"error": "Payment not found."}), 404
 
-            if payment_exists.status == new_status:
-                webhook_event_exists.status = "processed"
-                db.session.commit()
-                return jsonify({"message": "Payment already has this status."}), 200
+            if payment_exists.status != new_status:
 
-            if payment_exists.status != "pending":
-                webhook_event_exists.status = "failed"
-                db.session.commit()
-                return jsonify({"error": "Only pending payments can change status."}), 409
+                if payment_exists.status != "pending":
+                    webhook_event_exists.status = "failed"
+                    db.session.commit()
+                    return jsonify({"error": "Only pending payments can change status."}), 409
+
+                payment_exists.status = new_status
             
-            payment_exists.status = new_status
 
         elif event_type == "refund":
 
@@ -1083,11 +1082,35 @@ def payment_webhook():
             
             refund_exists.status = new_status
 
+        if event == "payment.succeeded":
+
+            order_id = payment_exists.order_id
+            webhook_event_exists.status = "pending"
+
+            db.session.commit()
+
+            try:
+                order_response = requests.patch(
+                    f"{ORDER_SERVICE_URL}/internal/orders/{order_id}/payment-status",
+                    headers={
+                        "X-Order-Service-Key": ORDER_SERVICE_KEY
+                    },
+                    json={
+                        "payment_status": "succeeded"
+                    },
+                    timeout=15
+                )
+
+            except requests.RequestException:
+                return jsonify({"error": "Order service is unavailable."}), 503
+
+            if order_response.status_code != 200:
+                return jsonify({"error": "Failed to update order payment status."}), 502
+
         webhook_event_exists.status = "processed"
         db.session.commit()
 
         return jsonify({"message": "Webhook event processed successfully."}), 200
-
 
     except SQLAlchemyError as e:
         db.session.rollback()

@@ -1,7 +1,8 @@
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy.orm import Mapped, mapped_column
-from sqlalchemy import ForeignKey, Numeric
+from sqlalchemy import ForeignKey, Numeric, Enum
 from datetime import datetime
+
 from decimal import Decimal
 
 
@@ -11,6 +12,14 @@ class Order(db.Model):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int | None] = mapped_column(nullable=True)
     guest_token: Mapped[str | None] = mapped_column(nullable=True, index=True)
+    shipping_method: Mapped[str] = mapped_column(Enum(
+        "standard",
+        "express",
+        "free",
+        name="shipping_method_enum",
+        create_constraint=True,
+        validate_strings=True
+    ), nullable=False)
     order_number: Mapped[str] = mapped_column(unique=True, nullable=False)
     price: Mapped[Decimal] = mapped_column(Numeric(10,2),nullable=False)
     order_address: Mapped[str] = mapped_column(nullable=False)

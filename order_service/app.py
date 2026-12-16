@@ -28,6 +28,9 @@ AUTH_SERVICE_URL = os.getenv("AUTH_SERVICE_URL")
 SHOPPING_CART_SERVICE_URL = os.getenv("SHOPPING_CART_SERVICE_URL")
 INVENTORY_SERVICE_URL = os.getenv("INVENTORY_SERVICE_URL")
 INVENTORY_SERVICE_KEY = os.getenv("INVENTORY_SERVICE_KEY")
+SHIPPING_SERVICE_KEY = os.getenv("SHIPPING_SERVICE_KEY")
+ORDER_SERVICE_KEY = os.getenv("ORDER_SERVICE_KEY")
+SHIPPING_SERVICE_URL = os.getenv("SHIPPING_SERVICE_URL")
 
 def check_token_with_auth():
     try:
@@ -107,6 +110,20 @@ def create_order():
     if not isinstance(order_data, dict):
         return jsonify({"error": "JSON body must be an object."}), 400
 
+    allowed_methods = {
+        "free": Decimal("0"),
+        "standard": Decimal("5"),
+        "express": Decimal("15")
+    }
+
+    if "shipping_method" not in order_data:
+        return jsonify({"error": "Shipping method is required."}), 400
+
+    shipping_method = order_data.get("shipping_method")
+
+    if not isinstance(shipping_method, str) or not shipping_method.strip() or shipping_method not in allowed_methods:
+        return jsonify({"error": "Invalid shipping method."}), 400
+    
     if "order_address" not in order_data:
         return jsonify({"error": "Order address is required."}), 400
 
@@ -233,7 +250,8 @@ def create_order():
             user_id=user_id,
             order_number=order_number,
             guest_token=guest_token,
-            price=total_price,
+            shipping_method=shipping_method,
+            price=total_price + allowed_methods[shipping_method],
             order_address=order_address,
             order_status="pending"
         )
@@ -346,8 +364,10 @@ def create_order():
     return jsonify({
         "success": "Order has been created successfully.",
         "order_number": order_number,
-        "total_price": str(total_price),
-        "discount_amount": str(discount_amount)
+        "total_price": str(total_price + allowed_methods[shipping_method]),
+        "shipping_cost": str(allowed_methods[shipping_method]),
+        "discount_amount": str(discount_amount),
+        "shipping_method": shipping_method,
     }), 201
 
 
@@ -721,6 +741,97 @@ def get_order_by_order_number(order_number):
         },
         "order_items": items_list
     }), 200
+
+
+@app.route("/internal/orders/<int:order_id>/payment-status", methods=["PATCH"])
+def update_payment_status(order_id):
+
+    order_key = request.headers.get("X-Order-Service-Key")
+
+    if not ORDER_SERVICE_KEY or order_key != ORDER_SERVICE_KEY:
+        return jsonify({"error": "Invalid order service key."}), 401
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return jsonify({"error": "JSON body must be an object."}), 400
+
+    if data.get("payment_status") != "succeeded":
+        return jsonify({"error": "Invalid payment status."}), 400
+
+    try:
+        order_exists = db.session.get(Order, order_id)
+
+        if not order_exists:
+            return jsonify({"error": "Order not found."}), 404
+
+        if order_exists.order_status not in ("awaiting_payment", "paid"):
+            return jsonify({"error": "Invalid order status."}), 409
+
+        order_exists.order_status = "paid"
+
+        db.session.commit()
+
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({"error": "Failed to update order status."}), 500
+
+    try:
+        shipping_response = requests.post(
+            f"{SHIPPING_SERVICE_URL}/shipments",
+            headers={
+                "X-Shipping-Service-Key": SHIPPING_SERVICE_KEY
+            },
+            json={
+                "order_id": order_id,
+            },
+            timeout=10
+        )
+
+    except requests.RequestException:
+        return jsonify({"error": "Shipping service is unavailable."}), 503
+
+    already_exists = False
+
+    if shipping_response.status_code == 409:
+        try:
+            already_exists = (
+                shipping_response.json().get("error")
+                == "Shipment already exists."
+            )
+        except (ValueError, AttributeError):
+            pass
+
+    if shipping_response.status_code != 201 and not already_exists:
+        return jsonify({"error": "Failed to create shipment."}), 502
+
+    return jsonify({
+        "success": "Order payment confirmed and shipment created."
+    }), 200
+
+@app.route("/internal/orders/<int:order_id>", methods=["GET"])
+def get_internal_order(order_id):
+
+    shipping_key = request.headers.get("X-Shipping-Service-Key")
+
+    if not shipping_key or SHIPPING_SERVICE_KEY != shipping_key:
+        return jsonify({"error": "Invalid or missing shipping service key."}), 401
+
+    try:
+        order_exists = db.session.scalar(db.select(Order).where(Order.id == order_id))
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({"error": " Failed to retrieve order."}), 500
+    
+    if not order_exists:
+        return jsonify({"error": "Order not found."}), 404
+
+    return jsonify({
+        "order_id": order_id,
+        "order_status": order_exists.order_status,
+        "shipping_method": order_exists.shipping_method
+    }), 200
+
 
 if __name__ == "__main__":
     app.run(debug=True, port=5003, host="0.0.0.0")
