@@ -1,7 +1,7 @@
 from flask import Flask, jsonify, request
 from models import db, Shipping
 from flask_migrate import Migrate
-from flask_jwt_extended import JWTManager, jwt_required, get_jwt_identity
+from flask_jwt_extended import JWTManager, jwt_required, get_jwt_identity, get_jwt
 from dotenv import load_dotenv
 import os
 import requests
@@ -134,6 +134,62 @@ def create_shipment():
     except SQLAlchemyError:
         db.session.rollback()
         return jsonify({"error": "Failed to create shipment due to a database error."}), 500
+
+
+@app.route("/shipments/<int:shipment_id>/carrier", methods=["PATCH"])
+@jwt_required(optional=False)
+def assign_carrier(shipment_id):
+
+    auth_error  = check_token_with_auth()
+    if auth_error is not None:
+        return auth_error
+    
+    claim = get_jwt()
+    role = claim.get("role")
+
+    if role != "admin":
+        return jsonify({"error": "Only admin access."}), 403
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return jsonify({"error": "JSON body must be an object."}), 400
+
+    allowed_carriers = ["DHL", "UPS", "FedEx"]
+
+    carrier = data.get("carrier")
+
+    if not isinstance(carrier, str) or not carrier.strip():
+        return jsonify({"error": "Carrier must be a non-empty string."}), 400
+
+    if carrier not in allowed_carriers:
+        return jsonify({"error": "Invalid carrier"}), 400
+    
+    try:
+        shipment_exists = db.session.scalar(db.select(Shipping).where(Shipping.id == shipment_id))
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({"error": "Failed to retrieve shipment."}), 500
+
+    if not shipment_exists:
+        return jsonify({"error": "Shipment not found."}), 404
+
+    if shipment_exists.carrier is not None:
+        return jsonify({"error": "Carrier has already been assigned."}), 409
+
+    if shipment_exists.tracking_shipment_status not in ("pending", "processing"):
+        return jsonify({"error": "Carrier cannot be assigned in the current shipment status."}), 409
+
+    try:
+        shipment_exists.carrier = carrier
+        db.session.commit()
+
+        return jsonify({"success": "Carrier has been assigned successfully."}), 200
+
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({"error": "Failed to assign carrier due to a database error."}), 500
+
 
 
 
